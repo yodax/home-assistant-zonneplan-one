@@ -15,15 +15,18 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from ..api import AsyncConfigEntryAuth
 from ..const import DOMAIN
 from ..zonneplan_api.types import ZonneplanAddressGroup
+from .battery_asset_costs_data_coordinator import BatteryAssetCostsDataUpdateCoordinator
 from .battery_charts_data_coordinator import BatteryChartsDataUpdateCoordinator
 from .battery_control_data_coordinator import BatteryControlDataUpdateCoordinator
 from .battery_data_coordinator import BatteryDataUpdateCoordinator
 from .charge_point_data_coordinator import ChargePointDataUpdateCoordinator
+from .cost_estimate_data_coordinator import CostEstimateDataUpdateCoordinator
 from .electricity_data_coordinator import ElectricityDataUpdateCoordinator
 from .electricity_home_consumption_data_coordinator import (
     ElectricityHomeConsumptionDataUpdateCoordinator,
 )
 from .electricity_prices_data_coordinator import ElectricityPricesDataUpdateCoordinator
+from .energy_supply_costs_data_coordinator import EnergySupplyCostsDataUpdateCoordinator
 from .gas_data_coordinator import GasDataUpdateCoordinator
 from .gas_prices_data_coordinator import GasPricesDataUpdateCoordinator
 from .pv_data_coordinator import PvDataUpdateCoordinator
@@ -41,13 +44,16 @@ class ConnectionCoordinators:
     gas_prices: GasPricesDataUpdateCoordinator | None = None
     electricity: SummaryDataUpdateCoordinator | None = None
     electricity_prices: ElectricityPricesDataUpdateCoordinator | None = None
+    electricity_cost_estimate: CostEstimateDataUpdateCoordinator | None = None
     pv_installation: PvDataUpdateCoordinator | None = None
     p1_electricity: ElectricityDataUpdateCoordinator | None = None
     p1_gas: GasDataUpdateCoordinator | None = None
     electricity_home_consumption: ElectricityHomeConsumptionDataUpdateCoordinator | None = None
+    energy_supply_costs: EnergySupplyCostsDataUpdateCoordinator | None = None
     charge_point_installation: ChargePointDataUpdateCoordinator | None = None
     home_battery_installation: BatteryDataUpdateCoordinator | None = None
     battery_control: BatteryControlDataUpdateCoordinator | None = None
+    battery_asset_costs: BatteryAssetCostsDataUpdateCoordinator | None = None
     battery_charts: BatteryChartsDataUpdateCoordinator | None = None
 
 

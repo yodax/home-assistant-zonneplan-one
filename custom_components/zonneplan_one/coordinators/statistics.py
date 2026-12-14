@@ -30,6 +30,13 @@ from ..const import DOMAIN, ZONNEPLAN_API_TIME_ZONE
 _LOGGER = logging.getLogger(__name__)
 
 _BACKFILL_MAX_RETRIES = 3
+# Gas hours reach the API up to a few hours late, and data from the grid operator (P4) can fill in
+# or correct hours days later. So once a day, the last days are recalculated from the API.
+_SETTLE_DAYS = 3
+_SETTLE_TIME = time(hour=12)
+# How far back a recalculation looks for the statistic to continue from. A gap after that
+# statistic is filled as well, so this also limits the number of days fetched at once.
+_RECALCULATE_LOOKBACK = timedelta(days=7)
 
 
 @dataclass(frozen=True)
@@ -40,7 +47,7 @@ class StatisticChannelConfig:
     date_key: str
     value_key: str | None
     value_factor: float
-    unit_class: str
+    unit_class: str | None
     unit_of_measurement: str
 
 
@@ -69,10 +76,14 @@ class BaseZonneplanStatisticsService(ABC):
     ) -> None:
         self.hass = hass
         self._refetched_statistics_yesterday: datetime | None = None
+        self._settled_on: datetime | None = None
         # Day up to which history was already fetched. Days without hourly measurements
         # do not move the last statistic forward, so without this every run would fetch
         # the same empty days again and hit the API rate limit.
         self._backfilled_until: datetime | None = None
+        # Overlapping runs each continue from the statistics stored before the other one finishes,
+        # which resets the sum. For example a manual backfill during a regular update.
+        self._lock = asyncio.Lock()
 
     @abstractmethod
     async def _fetch_day_payload(self, day: datetime, *, ignore_etag: bool = False) -> dict[str, Any] | None:
@@ -83,8 +94,18 @@ class BaseZonneplanStatisticsService(ABC):
         return time(hour=0, minute=20)
 
     async def process_payload(self, data: dict[str, Any]) -> None:
-        """Import historical gaps and process latest measurements."""
+        """Import historical gaps and process latest measurements, unless another run is busy."""
+        if self._lock.locked():
+            _LOGGER.info("Statistics of %s are being processed already, skipping this update", [config.key for config in self.channel_configs])
+            return
+
+        async with self._lock:
+            await self._process_payload(data)
+
+    async def _process_payload(self, data: dict[str, Any]) -> None:
         if await self._refetch_and_process_yesterday(data):
+            return
+        if await self._settle_recent_days(data):
             return
 
         states = await self._load_current_states()
@@ -129,7 +150,7 @@ class BaseZonneplanStatisticsService(ABC):
 
         _LOGGER.info("Refetching yesterday's for %s statistics to ensure data is up to date", [config.key for config in self.channel_configs])
         try:
-            if await self._refetch_yesterday(start_of_today - timedelta(days=1), data_today):
+            if await self._recalculate_from(start_of_today - timedelta(days=1), data_today, "refetch-yesterday"):
                 self._refetched_statistics_yesterday = start_of_today
                 return True
         except ClientResponseError as err:
@@ -141,25 +162,115 @@ class BaseZonneplanStatisticsService(ABC):
 
         return False
 
-    async def _refetch_yesterday(self, start_of_day: datetime, data_today: dict[str, Any]) -> bool:
-        """Refetch one day from API and re-apply values using recorder baseline stats."""
-        yesterday_payload = await self._fetch_day_payload(start_of_day, ignore_etag=True)
-        if not yesterday_payload:
+    async def _settle_recent_days(self, data_today: dict[str, Any]) -> bool:
+        """Recalculate the last days once a day, to pick up hours the API added or corrected later."""
+        zonneplan_now = dt_util.now(ZONNEPLAN_API_TIME_ZONE)
+        start_of_today = zonneplan_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if zonneplan_now.time() < _SETTLE_TIME or (self._settled_on and self._settled_on >= start_of_today):
             return False
 
+        _LOGGER.info("Recalculating the last %s days of %s for hours that arrived late", _SETTLE_DAYS, [config.key for config in self.channel_configs])
         try:
-            states = await self._load_states_for_day(start_of_day)
-        except InvalidStatsError as e:
-            _LOGGER.info(e)
+            recalculated = await self._recalculate_from(start_of_today - timedelta(days=_SETTLE_DAYS), data_today, "settle")
+        except ClientResponseError as err:
+            _LOGGER.warning(
+                "Recalculating the last days failed for %s, trying again next run. Error: %s",
+                [config.statistic_id for config in self.channel_configs],
+                err,
+            )
             return False
 
-        measurements_yesterday = self._extract_measurements(yesterday_payload or {}, "refetch-yesterday")
-        measurements_today = self._extract_measurements(data_today or {}, "current-day")
-        self._ingest_measurements(measurements_yesterday, states)
-        self._ingest_measurements(measurements_today, states)
+        # Also when nothing was recalculated: the days are tried again tomorrow, not on every run.
+        self._settled_on = start_of_today
+        return recalculated
 
+    async def _recalculate_from(self, first_day: datetime, data_today: dict[str, Any], context: str) -> bool:
+        """
+        Recalculate the statistics from first_day up to now with the hours the API has now.
+
+        Continues from the last statistic before first_day, so hours that arrived late or were
+        corrected are taken into account, and the totals of every later hour are updated.
+        """
+        start_of_today = dt_util.now(ZONNEPLAN_API_TIME_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+        loaded = await self._load_states_before(first_day)
+        if loaded is None:
+            return False
+        states, stored_hours = loaded
+
+        # Continue from the hour after the last statistic, so a gap since then is filled too.
+        first_fetch = min(first_day, *(state.last_time + timedelta(hours=1) for state in states.values()))
+        day = first_fetch.astimezone(ZONNEPLAN_API_TIME_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+        measurements_per_day: list[list[dict[str, Any]]] = []
+        while day < start_of_today:
+            payload = await self._fetch_day_payload(day, ignore_etag=True)
+            if not payload:
+                _LOGGER.info("No payload to recalculate %s on %s", [config.statistic_id for config in self.channel_configs], day)
+                return False
+            measurements_per_day.append(self._extract_measurements(payload, context))
+            day += timedelta(days=1)
+        measurements_per_day.append(self._extract_measurements(data_today or {}, "current-day"))
+
+        for config in self.channel_configs:
+            available = set().union(*(self._hours_with_a_value(measurements, config) for measurements in measurements_per_day))
+            missing = sorted(stored_hours[config.key] - available)
+            if missing:
+                # Recalculating without those hours would lower the totals, so keep the statistics until the API has them.
+                _LOGGER.info("The API has no value for %s stored hours of %s, first %s; not recalculating", len(missing), config.statistic_id, missing[0])
+                return False
+
+        for measurements in measurements_per_day:
+            self._ingest_measurements(measurements, states)
         self._flush_pending(states)
         return True
+
+    async def _load_states_before(self, first_day: datetime) -> tuple[dict[str, StatisticChannelState], dict[str, set[datetime]]] | None:
+        """Return the state to continue from before first_day, and the hours stored after it, per channel."""
+        stats = await get_instance(self.hass).async_add_executor_job(
+            statistics_during_period,
+            self.hass,
+            first_day - _RECALCULATE_LOOKBACK,
+            None,
+            {config.statistic_id for config in self.channel_configs},
+            "hour",
+            None,
+            {"sum", "state"},
+        )
+
+        states: dict[str, StatisticChannelState] = {}
+        stored_hours: dict[str, set[datetime]] = {}
+        for config in self.channel_configs:
+            rows = [row for row in stats.get(config.statistic_id) or [] if row.get("start") is not None]
+            before = [row for row in rows if row["start"] < first_day.timestamp()]
+            if before:
+                baseline = before[-1]
+                stored = [row for row in rows if row["start"] > baseline["start"]]
+            elif rows:
+                # Nothing stored before first_day: continue from its first statistic, earlier hours can't be added.
+                baseline = rows[0]
+                stored = rows
+            else:
+                _LOGGER.info("No statistics of %s since %s to recalculate from", config.statistic_id, first_day - _RECALCULATE_LOOKBACK)
+                return None
+
+            states[config.key] = StatisticChannelState(
+                config=config,
+                last_time=datetime.fromtimestamp(baseline["start"], tz=dt_util.UTC).astimezone(ZONNEPLAN_API_TIME_ZONE),
+                total_sum=float(baseline.get("sum") or 0.0),
+                last_state_value=float(baseline.get("state") or 0.0),
+            )
+            stored_hours[config.key] = {datetime.fromtimestamp(row["start"], tz=dt_util.UTC) for row in stored}
+
+        return states, stored_hours
+
+    @staticmethod
+    def _hours_with_a_value(measurements: list[dict[str, Any]], config: StatisticChannelConfig) -> set[datetime]:
+        hours = set()
+        for entry in measurements:
+            raw_value = (entry.get("values") or {}).get(config.value_key) if config.value_key else entry.get("value")
+            entry_time = dt_util.parse_datetime(entry.get(config.date_key) or "")
+            if isinstance(raw_value, (float, int)) and entry_time is not None:
+                hours.add(entry_time.replace(minute=0, second=0, microsecond=0))
+        return hours
 
     async def _load_states_for_day(self, start_of_day: datetime) -> dict[str, StatisticChannelState]:
         stats = await get_instance(self.hass).async_add_executor_job(
@@ -367,7 +478,9 @@ class BaseZonneplanStatisticsService(ABC):
 
                 _LOGGER.debug("Process for %s value %s from %s", config.key, value, entry)
 
-                if entry_time > state.last_time:
+                # Without an earlier statistic there is nothing to correct, so an entry at the
+                # fallback start time is new as well. Else that whole day/hour would get lost.
+                if entry_time > state.last_time or (entry_time == state.last_time and state.last_state_value is None):
                     state.total_sum += value
                     state.pending.append(StatisticData(start=entry_time, state=value, sum=state.total_sum))
                     state.last_time = entry_time
@@ -426,6 +539,10 @@ class BaseZonneplanStatisticsService(ABC):
         Queries the recorder for the cumulative sum baseline just before start_date,
         then re-fetches and re-ingests all hourly data from start_date until now.
         """
+        async with self._lock:
+            await self._backfill_from(start_date)
+
+    async def _backfill_from(self, start_date: datetime) -> None:
         # Normalize to midnight of the requested date in the API timezone
         start_of_day = start_date.astimezone(ZONNEPLAN_API_TIME_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
         start_of_today = dt_util.now(ZONNEPLAN_API_TIME_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -573,3 +690,82 @@ class GasStatisticsService(BaseZonneplanStatisticsService):
         day_payload = await self.api.async_get(self.connection_uuid, f"/gas/charts/hours?date={date_str}", ignore_etag=ignore_etag)
         _LOGGER.debug("Fetched Gas day payload for %s: has_data=%s", date_str, bool(day_payload))
         return day_payload
+
+
+class EnergySupplyCostsStatisticsService(BaseZonneplanStatisticsService):
+    """
+    Handles external statistics ingestion for the daily energy supply costs.
+
+    The endpoint only returns a total per requested day, so each day is one statistic
+    at the start of that day that gets corrected until the day is final. The base class
+    takes care of fetching the final values of yesterday and of any gaps.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        api: AsyncConfigEntryAuth,
+        organization_uuid: str,
+        address_id: str,
+        address_uuid: str,
+    ) -> None:
+        super().__init__(
+            hass=hass,
+        )
+
+        self.api = api
+        self.organization_uuid = organization_uuid
+        self.address_id = address_id
+        statistic_suffix = address_uuid.replace("-", "_")
+
+        def channel(key: str, name: str, value_key: str, value_factor: float) -> StatisticChannelConfig:
+            return StatisticChannelConfig(
+                key=key,
+                statistic_id=f"{DOMAIN}:energy_supply_{key}_{statistic_suffix}",
+                name=name,
+                date_key="date",
+                value_key=value_key,
+                value_factor=value_factor,
+                unit_class=None,
+                unit_of_measurement="EUR",
+            )
+
+        # The API reports production as negative costs. Like the produced kWh statistic and the
+        # production costs sensors these are stored positive, as compensation.
+        self.channel_configs: tuple[StatisticChannelConfig, ...] = (
+            channel("delivery_costs", "Netto afname kosten", "delivery_costs", 0.0000001),
+            channel("delivery_costs_excl_tax", "Netto afname kosten (excl. btw)", "delivery_costs_tax_excluded", 0.0000001),
+            channel("production_compensation", "Netto teruglevering vergoeding", "production_costs", -0.0000001),
+            channel("production_compensation_excl_tax", "Netto teruglevering vergoeding (excl. btw)", "production_costs_tax_excluded", -0.0000001),
+        )
+
+    async def async_fetch_today(self) -> dict[str, Any] | None:
+        """Fetch the costs of today, None when they did not change since the last fetch."""
+        return await self._fetch_day_payload(dt_util.now(ZONNEPLAN_API_TIME_ZONE))
+
+    async def _fetch_day_payload(self, day: datetime, *, ignore_etag: bool = False) -> dict[str, Any] | None:
+        start_of_day = day.astimezone(ZONNEPLAN_API_TIME_ZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+        costs = await self.api.async_get_energy_supply_costs(
+            self.organization_uuid,
+            self.address_id,
+            start_of_day.date(),
+            start_of_day.date(),
+            ignore_etag=ignore_etag,
+        )
+        _LOGGER.debug("Fetched energy supply costs for %s: has_data=%s", self._zonneplan_api_date_param(day), bool(costs))
+
+        # The response carries no date of its own, so stamp the day it covers.
+        return {**costs, "date": start_of_day.isoformat()} if costs else None
+
+    def _extract_measurements(self, payload: dict[str, Any], context: str) -> list[dict[str, Any]]:
+        costs = (payload or {}).get("usage_costs", {}).get("electricity_costs")
+        if not costs:
+            _LOGGER.warning("No energy supply costs found for %s", context)
+            return []
+
+        return [
+            {
+                "date": payload["date"],
+                "values": {config.value_key: (costs.get(config.value_key) or {}).get("amount") for config in self.channel_configs},
+            }
+        ]

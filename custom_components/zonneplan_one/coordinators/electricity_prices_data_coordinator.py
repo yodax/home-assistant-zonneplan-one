@@ -1,5 +1,5 @@
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from http import HTTPStatus
 
 import homeassistant.util.dt as dt_util
@@ -8,9 +8,16 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.helpers.sun import is_up
 
 from ..api import AsyncConfigEntryAuth
-from ..const import DOMAIN, ZONNEPLAN_API_TIME_ZONE
+from ..const import (
+    DOMAIN,
+    RETURN_BONUS_FACTOR,
+    VAT_FACTOR,
+    ZONNEPLAN_API_TIME_ZONE,
+    ZONNEPLAN_RETURN_MARKUP_EUR,
+)
 from ..zonneplan_api.types import ZonneplanContract
 from .zonneplan_data_update_coordinator import ZonneplanDataUpdateCoordinator
 
@@ -33,20 +40,6 @@ def get_price_per_quarter_hour(price_series: list[dict]) -> dict:
     return price_by_quarter_hour
 
 
-def get_energy_price(data: dict, dt: datetime | None = None) -> int | None:
-    if dt is None:
-        dt = datetime.now(UTC)
-    price = None
-    price_series = get_price_series_from_chart_data(data)
-    for price_data in price_series:
-        start_datetime = price_data["start_date"]
-        end_datetime = price_data["end_date"]
-        if start_datetime <= dt < end_datetime:
-            price = price_data["price_tax_included"]["amount"]
-            break
-    return price
-
-
 def get_price_series_from_chart_data(data: dict) -> list[dict]:
     prices = data.get("chart", {}).get("series", {}).get("prices", [])
     date_fields = ["start_date", "end_date"]
@@ -60,12 +53,68 @@ def get_price_series_from_chart_data(data: dict) -> list[dict]:
     ]
 
 
-def filter_and_sort_today(data: list[dict]) -> list[dict]:
+def filter_and_sort_day(data: list[dict], days_from_today: int) -> list[dict]:
+    day = dt_util.now(ZONNEPLAN_API_TIME_ZONE).date() + timedelta(days=days_from_today)
+
+    days_items = [item for item in data if item["start_date"].date() == day]
+
+    return sorted(days_items, key=lambda item: item["price_tax_included"]["amount"])
+
+
+def covers_tomorrow(price_series: list[dict]) -> bool:
+    """
+    Return whether the prices run until the end of tomorrow.
+
+    Compares the end of the last price with the end of tomorrow, instead of counting prices,
+    because a day with a daylight saving time change has 23 or 25 hours.
+    """
+    end_dates = [item["end_date"] for item in price_series if item.get("end_date")]
+    if not end_dates:
+        return False
+
     today = dt_util.now(ZONNEPLAN_API_TIME_ZONE).date()
+    end_of_tomorrow = datetime.combine(today + timedelta(days=2), time.min, ZONNEPLAN_API_TIME_ZONE)
 
-    todays_items = [item for item in data if item["start_date"].date() == today]
+    return max(end_dates) >= end_of_tomorrow
 
-    return sorted(todays_items, key=lambda item: item["price_tax_included"]["amount"])
+
+def update_day_dependent_prices(price_data: dict) -> None:
+    """Update the values that depend on which day it is, so they also change at midnight between two API calls."""
+    tomorrow_available = []
+    for series_key, suffix in (("price_per_hour", "hour"), ("price_per_quarter_hour", "quarter_hour")):
+        price_series = price_data.get(series_key)
+        if price_series is None:
+            continue
+        price_data[f"todays_prices_per_{suffix}_ordered"] = filter_and_sort_day(price_series, 0)
+        price_data[f"tomorrows_prices_per_{suffix}_ordered"] = filter_and_sort_day(price_series, 1)
+        tomorrow_available.append(covers_tomorrow(price_series))
+
+    price_data["tomorrow_prices_available"] = bool(tomorrow_available) and all(tomorrow_available)
+
+
+def enrich_quarter_hourly_market_prices(hass: HomeAssistant, price_series: list[dict]) -> list[dict]:
+    """Add derived EPEX and return prices for each quarter-hour entry."""
+    prices = []
+    for price_data in price_series:
+        amount = (price_data.get("price_tax_excluded") or {}).get("amount")
+        epex_price = return_price = None
+        bonus_active = False
+        if amount is not None:
+            epex_price = (amount * 0.0000001 - ZONNEPLAN_RETURN_MARKUP_EUR) / VAT_FACTOR
+            return_price = epex_price + ZONNEPLAN_RETURN_MARKUP_EUR
+            # Zonnebonus only applies to positive feed-in prices while the sun is up.
+            bonus_active = return_price > 0 and is_up(hass, price_data["start_date"])
+            if bonus_active:
+                return_price *= RETURN_BONUS_FACTOR
+        prices.append(
+            {
+                **price_data,
+                "epex_price": epex_price,
+                "return_price": return_price,
+                "bonus_active": bonus_active,
+            }
+        )
+    return prices
 
 
 def prepare_legacy_prices(price_series: list[dict]) -> list[dict]:
@@ -128,8 +177,8 @@ class ElectricityPricesDataUpdateCoordinator(ZonneplanDataUpdateCoordinator):
         try:
             price_data = self.data or {}
 
-            hourly = await self.api.async_get_consumer_prices("electricity-hourly", self.contract["uuid"]) or price_data.get("hourly")
-            quarter_hourly = await self.api.async_get_consumer_prices("electricity-quarter-hourly", self.contract["uuid"]) or price_data.get("quarter_hourly")
+            hourly = await self.api.async_get_consumer_prices(self.connection_uuid, "electricity-hourly") or price_data.get("hourly")
+            quarter_hourly = await self.api.async_get_consumer_prices(self.connection_uuid, "electricity-quarter-hourly") or price_data.get("quarter_hourly")
 
             if hourly:
                 price_data["hourly"] = hourly
@@ -138,13 +187,16 @@ class ElectricityPricesDataUpdateCoordinator(ZonneplanDataUpdateCoordinator):
                 price_data["legacy_price_per_hour"] = legacy_hourly_electricity_prices
                 price_data["price_per_date_and_hour"] = get_price_per_hour_by_date(legacy_hourly_electricity_prices)
                 price_data["price_per_hour"] = price_series
-                price_data["todays_prices_per_hour_ordered"] = filter_and_sort_today(price_series)
             if quarter_hourly:
                 price_data["quarter_hourly"] = quarter_hourly
-                price_series = get_price_series_from_chart_data(quarter_hourly)
+                price_series = enrich_quarter_hourly_market_prices(
+                    self.hass,
+                    get_price_series_from_chart_data(quarter_hourly),
+                )
                 price_data["price_per_date_and_quarter_hour"] = get_price_per_quarter_hour(price_series)
                 price_data["price_per_quarter_hour"] = price_series
-                price_data["todays_prices_per_quarter_hour_ordered"] = filter_and_sort_today(price_series)
+
+            update_day_dependent_prices(price_data)
 
             if not self._unsub_quarter_hour_update:
                 self._schedule_quarter_hourly_listener_update()
@@ -177,6 +229,8 @@ class ElectricityPricesDataUpdateCoordinator(ZonneplanDataUpdateCoordinator):
         def _handle(_: datetime) -> None:
             _LOGGER.debug("Next hour: refresh sensor data")
 
+            if self.data:
+                update_day_dependent_prices(self.data)
             self.async_update_listeners()
             self._schedule_quarter_hourly_listener_update()
 

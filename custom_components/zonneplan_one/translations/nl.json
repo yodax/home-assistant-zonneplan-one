@@ -66,6 +66,12 @@
       "current_quarter_hourly_electricity_tariff": {
         "name": "Huidig kwartier elektriciteitstarief"
       },
+      "current_return_price": {
+        "name": "Huidige terugleververgoeding"
+      },
+      "current_epex_price": {
+        "name": "Huidige EPEX-prijs"
+      },
       "current_hourly_electricity_tariff": {
         "name": "Huidig uur elektriciteitstarief"
       },
@@ -80,6 +86,18 @@
       },
       "most_expensive_quarter_hour_today": {
         "name": "Duurste kwartier vandaag"
+      },
+      "cheapest_hour_tomorrow": {
+        "name": "Goedkoopste uur morgen"
+      },
+      "most_expensive_hour_tomorrow": {
+        "name": "Duurste uur morgen"
+      },
+      "cheapest_quarter_hour_tomorrow": {
+        "name": "Goedkoopste kwartier morgen"
+      },
+      "most_expensive_quarter_hour_tomorrow": {
+        "name": "Duurste kwartier morgen"
       },
       "current_gas_tariff": {
         "name": "Huidig gastarief"
@@ -298,6 +316,18 @@
       "electricity_production_price_per_unit_this_year_excl_tax": {
         "name": "Teruglevering gemiddelde prijs per KWh dit jaar (excl. btw)"
       },
+      "estimated_costs_this_month": {
+        "name": "Verwachte kosten deze maand"
+      },
+      "estimated_costs_next_month": {
+        "name": "Verwachte kosten volgende maand"
+      },
+      "estimated_yearly_costs": {
+        "name": "Verwachte jaarkosten"
+      },
+      "monthly_deposit_amount": {
+        "name": "Maandelijks voorschot"
+      },
       "gas_consumption_today": {
         "name": "Gasverbruik vandaag"
       },
@@ -395,6 +425,13 @@
       "battery_cycles": {
         "name": "Batterijcycli"
       },
+      "powerplay_scenario": {
+        "name": "Powerplay-scenario",
+        "state": {
+          "home_optimization": "Thuisoptimalisatie",
+          "grid_optimization": "Netoptimalisatie"
+        }
+      },
       "backup_power_usable_capacity_wh": {
         "name": "Beschikbare noodreserve"
       },
@@ -454,6 +491,30 @@
       "charge_point_session_charged_distance": {
         "name": "Laadpaal sessie geladen afstand"
       },
+      "delivery_costs_today": {
+        "name": "Netto afname vandaag"
+      },
+      "delivery_costs_today_excl_tax": {
+        "name": "Netto afname vandaag (excl. btw)"
+      },
+      "net_electricity_costs_today": {
+        "name": "Netto stroomkosten vandaag"
+      },
+      "net_electricity_costs_today_excl_tax": {
+        "name": "Netto stroomkosten vandaag (excl. btw)"
+      },
+      "total_costs_today": {
+        "name": "Totaal verbruikskosten vandaag"
+      },
+      "pv_flex_costs_today": {
+        "name": "Netverdiensten zonnepanelen vandaag"
+      },
+      "battery_flex_costs_today": {
+        "name": "Netverdiensten batterij vandaag"
+      },
+      "charge_point_flex_costs_today": {
+        "name": "Netverdiensten laadpaal vandaag"
+      },
       "delivery_costs_this_month": {
         "name": "Netto afname deze maand"
       },
@@ -466,10 +527,16 @@
       "delivery_costs_this_year_excl_tax": {
         "name": "Netto afname dit jaar (excl. btw)"
       },
+      "production_costs_today": {
+        "name": "Netto teruggeleverd vandaag"
+      },
+      "production_costs_today_excl_tax": {
+        "name": "Netto teruggeleverd vandaag (excl. btw)"
+      },
       "production_costs_this_month": {
         "name": "Netto teruggeleverd deze maand"
       },
-      "production_costs_this_monthexcl_tax": {
+      "production_costs_this_month_excl_tax": {
         "name": "Netto teruggeleverd deze maand (excl. btw)"
       },
       "production_costs_this_year": {
@@ -510,6 +577,9 @@
       }
     },
     "binary_sensor": {
+      "tomorrow_prices_available": {
+        "name": "Stroomprijzen van morgen beschikbaar"
+      },
       "dynamic_charging_enabled": {
         "name": "Powerplay"
       },
@@ -624,6 +694,26 @@
       },
       "charge_point_vehicle": {
         "name": "Auto"
+      }
+    }
+  },
+  "services": {
+    "fetch_statistics": {
+      "name": "Geschiedenis ophalen uit de Zonneplan-API",
+      "description": "Haalt statistieken opnieuw op vanaf een opgegeven datum tot nu en herstelt ontbrekende of onjuiste historische waarden.",
+      "fields": {
+        "endpoint": {
+          "name": "Endpoint",
+          "description": "Het data-endpoint waarvoor de statistieken opnieuw worden opgehaald (electricity, gas of energy_supply_costs)."
+        },
+        "start_date": {
+          "name": "Startdatum",
+          "description": "De datum vanaf wanneer opnieuw wordt opgehaald. Toegestane formaten: YYYYMMDD of YYYY-MM-DD."
+        },
+        "connection_uuid": {
+          "name": "Aansluiting-UUID",
+          "description": "Beperk het opnieuw ophalen optioneel tot één aansluiting-UUID. Zonder deze waarde worden alle overeenkomende aansluitingen bijgewerkt (zie het laatste deel van statistics_id: `zonneplan_one:electricity_delivered_xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`)."
+        }
       }
     }
   }

@@ -22,13 +22,16 @@ from homeassistant.helpers.update_coordinator import (
 
 from .const import (
     BATTERY,
+    BATTERY_ASSET_COSTS,
     BATTERY_CHARTS,
     BATTERY_CONTROL,
     CHARGE_POINT,
     DOMAIN,
     ELECTRICITY,
+    ELECTRICITY_COST_ESTIMATE,
     ELECTRICITY_HOME_CONSUMPTION,
     ELECTRICITY_PRICES,
+    ENERGY_SUPPLY_COSTS,
     GAS_PRICES,
     NONE_IS_ZERO,
     NONE_USE_PREVIOUS,
@@ -43,6 +46,9 @@ from .coordinators.account_data_coordinator import (
     ConnectionCoordinators,
     ZonneplanConfigEntry,
 )
+from .coordinators.battery_asset_costs_data_coordinator import (
+    BatteryAssetCostsDataUpdateCoordinator,
+)
 from .coordinators.battery_charts_data_coordinator import (
     BatteryChartsDataUpdateCoordinator,
 )
@@ -51,11 +57,15 @@ from .coordinators.battery_control_data_coordinator import (
 )
 from .coordinators.battery_data_coordinator import BatteryDataUpdateCoordinator
 from .coordinators.charge_point_data_coordinator import ChargePointDataUpdateCoordinator
+from .coordinators.cost_estimate_data_coordinator import CostEstimateDataUpdateCoordinator
 from .coordinators.electricity_data_coordinator import ElectricityDataUpdateCoordinator
 from .coordinators.electricity_home_consumption_data_coordinator import (
     ElectricityHomeConsumptionDataUpdateCoordinator,
 )
 from .coordinators.electricity_prices_data_coordinator import ElectricityPricesDataUpdateCoordinator
+from .coordinators.energy_supply_costs_data_coordinator import (
+    EnergySupplyCostsDataUpdateCoordinator,
+)
 from .coordinators.gas_data_coordinator import GasDataUpdateCoordinator
 from .coordinators.gas_prices_data_coordinator import GasPricesDataUpdateCoordinator
 from .coordinators.pv_data_coordinator import PvDataUpdateCoordinator
@@ -74,6 +84,14 @@ from .entity import (
 _LOGGER = logging.getLogger(__name__)
 
 PARALLEL_UPDATES = 0
+
+
+# The connection coordinator that has to exist for the asset costs sensor of that asset.
+_ENERGY_SUPPLY_ASSET_SENSORS = {
+    "pv_flex_costs_today": PV_INSTALL,
+    "battery_flex_costs_today": BATTERY,
+    "charge_point_flex_costs_today": CHARGE_POINT,
+}
 
 
 async def async_setup_entry(
@@ -138,6 +156,18 @@ async def async_setup_entry(
                 for sensor_key in SENSOR_TYPES[BATTERY_CONTROL]
             )
 
+        if connection.battery_asset_costs:
+            entities.extend(
+                ZonneplanBatterySensor(
+                    uuid,
+                    sensor_key,
+                    connection.battery_asset_costs,
+                    -1,
+                    SENSOR_TYPES[BATTERY_ASSET_COSTS][sensor_key],
+                )
+                for sensor_key in SENSOR_TYPES[BATTERY_ASSET_COSTS]
+            )
+
         if connection.battery_charts:
             entities.extend(
                 ZonneplanBatterySensor(
@@ -148,6 +178,19 @@ async def async_setup_entry(
                     SENSOR_TYPES[BATTERY_CHARTS][sensor_key],
                 )
                 for sensor_key in SENSOR_TYPES[BATTERY_CHARTS]
+            )
+
+        if connection.energy_supply_costs:
+            entities.extend(
+                ZonneplanEnergySupplyCostsSensor(
+                    uuid,
+                    sensor_key,
+                    connection.energy_supply_costs,
+                    -1,
+                    SENSOR_TYPES[ENERGY_SUPPLY_COSTS][sensor_key],
+                )
+                for sensor_key in SENSOR_TYPES[ENERGY_SUPPLY_COSTS]
+                if sensor_key not in _ENERGY_SUPPLY_ASSET_SENSORS or getattr(connection, _ENERGY_SUPPLY_ASSET_SENSORS[sensor_key])
             )
 
         if connection.electricity_home_consumption:
@@ -192,6 +235,18 @@ async def add_electricity_sensors(
         )
         for sensor_key in SENSOR_TYPES[ELECTRICITY_PRICES]
     )
+
+    if connection.electricity_cost_estimate:
+        entities.extend(
+            ZonneplanElectricitySensor(
+                uuid,
+                sensor_key,
+                connection.electricity_cost_estimate,
+                -1,
+                SENSOR_TYPES[ELECTRICITY_COST_ESTIMATE][sensor_key],
+            )
+            for sensor_key in SENSOR_TYPES[ELECTRICITY_COST_ESTIMATE]
+        )
 
     """Migrate typo in forecast_ sensor keys."""
     for sensor_key in SENSOR_TYPES[ELECTRICITY_PRICES]:
@@ -412,9 +467,8 @@ class ZonneplanSensor(CoordinatorEntity, RestoreSensor, ABC):
 
         attrs = {}
         for attribute in self.entity_description.attributes:
-            value = self.coordinator.get_data_value(
-                attribute.key.format(install_index=self._install_index),
-            )
+            key = attribute.key_lambda() if attribute.key_lambda else attribute.key.format(install_index=self._install_index)
+            value = self.coordinator.get_data_value(key)
             _LOGGER.debug("Update %s.attribute[%s]: %s", self.unique_id, attribute.label, value)
             attrs[attribute.label] = value
 
@@ -428,6 +482,9 @@ class ZonneplanSensor(CoordinatorEntity, RestoreSensor, ABC):
         )
         _LOGGER.debug("Key %s: %s", self.unique_id, key)
         raw_value = value = self.coordinator.get_data_value(key)
+
+        if self.entity_description.value_fn:
+            value = self.entity_description.value_fn(value)
 
         if value is None and self.entity_description.none_value_behaviour == NONE_IS_ZERO:
             value = 0
@@ -451,14 +508,14 @@ class ZonneplanSensor(CoordinatorEntity, RestoreSensor, ABC):
 
 
 class ZonneplanElectricitySensor(ZonneplanSensor):
-    coordinator: SummaryDataUpdateCoordinator | ElectricityPricesDataUpdateCoordinator
-    _unrecorded_attributes = frozenset({"forecast"})
+    coordinator: SummaryDataUpdateCoordinator | ElectricityPricesDataUpdateCoordinator | CostEstimateDataUpdateCoordinator
+    _unrecorded_attributes = frozenset({"forecast", "bonus_active", "next_quarter"})
 
     def __init__(
         self,
         connection_uuid: str,
         sensor_key: str,
-        coordinator: ZonneplanDataUpdateCoordinator | ElectricityPricesDataUpdateCoordinator,
+        coordinator: ZonneplanDataUpdateCoordinator | ElectricityPricesDataUpdateCoordinator | CostEstimateDataUpdateCoordinator,
         install_index: int,
         description: ZonneplanSensorEntityDescription,
     ) -> None:
@@ -541,6 +598,33 @@ class ZonneplanElectricityHomeConsumptionSensor(ZonneplanSensor):
         return base_device_info(self.coordinator.address_uuid)
 
 
+class ZonneplanEnergySupplyCostsSensor(ZonneplanSensor):
+    coordinator: EnergySupplyCostsDataUpdateCoordinator
+
+    def __init__(
+        self,
+        connection_uuid: str,
+        sensor_key: str,
+        coordinator: EnergySupplyCostsDataUpdateCoordinator,
+        install_index: int,
+        description: ZonneplanSensorEntityDescription,
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(connection_uuid, sensor_key, coordinator, install_index, description)
+
+        self.entity_id = f"sensor.zonneplan_{sensor_key}"
+
+    @property
+    def install_uuid(self) -> str:
+        """Return install ID."""
+        return self.coordinator.address_uuid
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return the device information."""
+        return base_device_info(self.coordinator.address_uuid)
+
+
 class ZonneplanPvSensor(PvEntity, ZonneplanSensor):
     coordinator: PvDataUpdateCoordinator
 
@@ -554,4 +638,7 @@ class ZonneplanChargePointSensor(ChargePointEntity, ZonneplanSensor):
 
 
 class ZonneplanBatterySensor(BatteryEntity, ZonneplanSensor):
-    coordinator: BatteryDataUpdateCoordinator | BatteryChartsDataUpdateCoordinator | BatteryControlDataUpdateCoordinator
+    coordinator: (
+        BatteryDataUpdateCoordinator | BatteryAssetCostsDataUpdateCoordinator | BatteryChartsDataUpdateCoordinator | BatteryControlDataUpdateCoordinator
+    )
+    _unrecorded_attributes = frozenset({"powerplay"})

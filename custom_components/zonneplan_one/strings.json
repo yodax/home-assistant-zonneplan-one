@@ -54,6 +54,12 @@
       "current_quarter_hourly_electricity_tariff": {
         "name": "Current quarter hourly electricity tariff"
       },
+      "current_return_price": {
+        "name": "Current return price"
+      },
+      "current_epex_price": {
+        "name": "Current EPEX price"
+      },
       "current_hourly_electricity_tariff": {
         "name": "Current hourly electricity tariff"
       },
@@ -68,6 +74,18 @@
       },
       "most_expensive_quarter_hour_today": {
         "name": "Most expensive quarter-hour today"
+      },
+      "cheapest_hour_tomorrow": {
+        "name": "Cheapest hour tomorrow"
+      },
+      "most_expensive_hour_tomorrow": {
+        "name": "Most expensive hour tomorrow"
+      },
+      "cheapest_quarter_hour_tomorrow": {
+        "name": "Cheapest quarter-hour tomorrow"
+      },
+      "most_expensive_quarter_hour_tomorrow": {
+        "name": "Most expensive quarter-hour tomorrow"
       },
       "current_gas_tariff": {
         "name": "Current gas tariff"
@@ -192,6 +210,18 @@
       "electricity_production_price_per_unit_this_year": {
         "name": "Electricity production price per unit this year"
       },
+      "estimated_costs_this_month": {
+        "name": "Estimated costs this month"
+      },
+      "estimated_costs_next_month": {
+        "name": "Estimated costs next month"
+      },
+      "estimated_yearly_costs": {
+        "name": "Estimated yearly costs"
+      },
+      "monthly_deposit_amount": {
+        "name": "Monthly advance"
+      },
       "gas_consumption_today": {
         "name": "Gas consumption today"
       },
@@ -270,6 +300,13 @@
       "battery_cycles": {
         "name": "Battery cycles"
       },
+      "powerplay_scenario": {
+        "name": "Powerplay scenario",
+        "state": {
+          "home_optimization": "Home optimization",
+          "grid_optimization": "Grid optimization"
+        }
+      },
       "charge_point_state": {
         "name": "Charge point state"
       },
@@ -318,11 +355,32 @@
       "charge_point_session_charged_distance": {
         "name": "Charge point session charged distance"
       },
+      "delivery_costs_today": {
+        "name": "Net delivery costs today"
+      },
+      "net_electricity_costs_today": {
+        "name": "Net electricity costs today"
+      },
+      "total_costs_today": {
+        "name": "Total usage costs today"
+      },
+      "pv_flex_costs_today": {
+        "name": "Solar panels flex costs today"
+      },
+      "battery_flex_costs_today": {
+        "name": "Home battery flex costs today"
+      },
+      "charge_point_flex_costs_today": {
+        "name": "Charge point flex costs today"
+      },
       "delivery_costs_this_month": {
         "name": "Net delivery costs this month"
       },
       "delivery_costs_this_year": {
         "name": "Net delivery costs this year"
+      },
+      "production_costs_today": {
+        "name": "Net production costs today"
       },
       "production_costs_this_month": {
         "name": "Net production costs this month"
@@ -362,6 +420,9 @@
       }
     },
     "binary_sensor": {
+      "tomorrow_prices_available": {
+        "name": "Tomorrow's electricity prices available"
+      },
       "dynamic_charging_enabled": {
         "name": "Powerplay"
       },
@@ -477,7 +538,7 @@
       "fields": {
         "endpoint": {
           "name": "Endpoint",
-          "description": "The data endpoint to refetch statistics for (electricity or gas)."
+          "description": "The data endpoint to refetch statistics for (electricity, gas or energy_supply_costs)."
         },
         "start_date": {
           "name": "Start date",
